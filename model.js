@@ -76,7 +76,7 @@ export function emptyState(today) {
     settings: {
       setupDone: false,
       hidden: [],
-      favorites: ['cramps', 'headache', 'bloating', 'low', 'energy_low'],
+      favorites: ['cramps', 'headache', 'bloating', 'low'],
       modules: { bbt: false, mucus: false, ov: false, sex: false },
       views: { gaps: false, pain: false, mood: false, heavy: false },
       autoLock: 2,
@@ -92,6 +92,7 @@ export const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(8)),
 export function tidyDay(state, date) {
   const r = state.days[date];
   if (!r) return;
+  if (r.last && !isPeriodFlow(r.flow)) delete r.last;
   if (r.s && !Object.keys(r.s).length) delete r.s;
   if (r.tags && !r.tags.length) delete r.tags;
   for (const k of Object.keys(r)) if (r[k] === undefined || r[k] === null || r[k] === '' || r[k] === false) delete r[k];
@@ -107,6 +108,15 @@ export function addPeriodRange(state, from, to, dates) {
     else { if (r.flow) changed.push(d); r.flow = 'period'; }
   }
   return { kept, changed };
+}
+
+/** The user says a period ended on a given day. Empty days before it become period days; days already logged keep what they say. */
+export function setPeriodEnd(state, dates) {
+  dates.forEach((d, i) => {
+    const r = (state.days[d] ??= {}), end = i === dates.length - 1;
+    if (!r.flow || (end && !isPeriodFlow(r.flow))) r.flow = 'period';
+    if (end) r.last = true; else delete r.last;
+  });
 }
 
 /** Fill in only what is not logged yet. Notes, bleeding details and optional modules are not copied. */
@@ -168,7 +178,7 @@ export function validate(s) {
     if (r.note !== undefined && !isStr(r.note, 20000)) bad('note');
     if (r.changes !== undefined && (!Number.isInteger(r.changes) || r.changes < 0 || r.changes > 99)) bad('product changes');
     if (r.clots !== undefined && !inList(CLOTS, r.clots)) bad('clots');
-    for (const k of ['leaks', 'soak', 'sexPain']) if (r[k] !== undefined && typeof r[k] !== 'boolean') bad(k);
+    for (const k of ['leaks', 'soak', 'sexPain', 'last']) if (r[k] !== undefined && typeof r[k] !== 'boolean') bad(k);
     if (r.bbt !== undefined && (!isObj(r.bbt) || !Number.isFinite(r.bbt.v) || !['C', 'F'].includes(r.bbt.u))) bad('temperature');
     if (r.mucus !== undefined && !inList(MUCUS, r.mucus)) bad('mucus');
     if (r.ov !== undefined && !inList(OVTEST, r.ov)) bad('ovulation test');

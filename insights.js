@@ -20,7 +20,7 @@ export function symptomCounts(state, from, to) {
 /** Everything logged about bleeding, one row per logged period. */
 export function bleeding(state, an) {
   return an.periods.map((p) => {
-    const ds = inRange(state, p.start, p.end), r = { start: p.start, end: p.end, length: p.length, changes: 0, changeDays: 0, most: 0, clots: 0, large: 0, leaks: 0, soak: 0, heavy: 0 };
+    const ds = inRange(state, p.start, p.end), r = { start: p.start, end: p.end, length: p.length, known: p.known, changes: 0, changeDays: 0, most: 0, clots: 0, large: 0, leaks: 0, soak: 0, heavy: 0 };
     for (const d of ds) {
       const x = state.days[d];
       if (x.changes) { r.changes += x.changes; r.changeDays++; r.most = Math.max(r.most, x.changes); }
@@ -89,6 +89,7 @@ export function doctorSummary(state, from, to, today, opts = {}) {
   const cyc = an.cycles.filter((c) => inside(c.start));
   const full = cyc.filter((c) => c.length !== null && !c.approx && inside(c.nextStart));
   const lens = full.map((c) => c.length), ps = bleeding(state, an).filter((p) => inside(p.start));
+  const known = ps.filter((p) => p.known);
   const sections = [], days = inRange(state, from, to);
   const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
   sections.push({ title: 'Overview', rows: [
@@ -96,7 +97,7 @@ export function doctorSummary(state, from, to, today, opts = {}) {
     ['Period starts logged', String(cyc.filter((c) => c.kind === 'logged').length)],
     ['Period starts estimated by the user', String(cyc.filter((c) => c.kind === 'estimate').length)],
     ['Cycle length (logged start to logged start)', lens.length ? `${lens.length === 1 ? lens[0] + ' days (1 cycle)' : `median ${median(lens)}, range ${Math.min(...lens)}–${Math.max(...lens)} days (${lens.length} cycles)`}` : 'No completed cycle in this range'],
-    ['Bleeding length', ps.length ? `median ${median(ps.map((p) => p.length))}, longest ${Math.max(...ps.map((p) => p.length))} days` : 'None logged'],
+    ['Bleeding length', known.length ? `median ${median(known.map((p) => p.length))}, longest ${Math.max(...known.map((p) => p.length))} days` : ps.length ? 'Start dates only' : 'None logged'],
     ['Spotting', plural(days.filter((d) => state.days[d].flow === 'spotting').length, 'day')],
   ] });
   const MAXC = 10, shown = cyc.slice(-MAXC);
@@ -105,7 +106,7 @@ export function doctorSummary(state, from, to, today, opts = {}) {
       const b = ps.find((p) => p.start === c.start), notes = c.factors.map((f) => FACTORS.find((x) => x.id === f).label.toLowerCase());
       if (b?.heavy) notes.unshift(plural(b.heavy, 'heavy day'));
       if (b?.soak) notes.unshift('soaked hourly');
-      return [(c.kind === 'estimate' ? `~${fmtDayYear(c.start)} (estimate)` : fmtDayYear(c.start)), c.length === null ? 'ongoing' : `${c.approx ? '~' : ''}${c.length} days`, b ? `${b.length} days` : '–', notes.join(', ') || '–'];
+      return [(c.kind === 'estimate' ? `~${fmtDayYear(c.start)} (estimate)` : fmtDayYear(c.start)), c.length === null ? 'ongoing' : `${c.approx ? '~' : ''}${c.length} days`, b ? (b.known ? plural(b.length, 'day') : b.logged === 1 || b.length === 1 ? 'start only' : `${b.length}+ days`) : '–', notes.join(', ') || '–'];
     });
     sections.push({ title: cyc.length > MAXC ? `Cycles (latest ${MAXC} of ${cyc.length})` : 'Cycles', head: ['Start', 'Cycle length', 'Bleeding', 'Logged alongside'], rows });
   }

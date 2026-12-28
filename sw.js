@@ -1,9 +1,9 @@
 // Offline support. It stores only the app's own files and never sees your entries.
 // BUILD must change whenever any file changes (tests/stamp.mjs does this), otherwise iPhones keep the old version.
-const BUILD = '7b2693ba5ca6';
+const BUILD = '25821bb7569d';
 const PREFIX = 'daybook-app-';
 const CACHE = PREFIX + BUILD;
-const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'backup.js', 'core.js', 'crypto.js', 'dates.js', 'files.js', 'insights.js', 'log.js', 'model.js', 'predict.js', 'settings.js', 'store.js', 'summary.js', 'ui.js', 'version.js', 'views.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
+const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'backup.js', 'core.js', 'crypto.js', 'dates.js', 'files.js', 'icons.js', 'insights.js', 'log.js', 'model.js', 'predict.js', 'settings.js', 'store.js', 'summary.js', 'ui.js', 'version.js', 'views.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 
 // All files or nothing: a half-finished upload never replaces a working version.
 self.addEventListener('install', (e) => {

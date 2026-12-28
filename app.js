@@ -1,12 +1,12 @@
 // Start-up, lock screen, setup and the main frame.
 import { S, watch, create, unlock, lock, hasVault, eraseEverything, change, takeNotice, today, WrongPasscode } from './core.js';
-import { h, icon, iconBtn, btn, field, ask, toast } from './ui.js';
+import { h, icon, iconBtn, btn, choices, field, ask, toast } from './ui.js';
 import { renderToday, renderCalendar, renderInsights, resetViews } from './views.js';
 import { openSettings, openBackup, viewsSheet, passInput, strength, chooseBackup, describeBackup } from './settings.js';
 import { openSummary } from './summary.js';
 import { marginPicker } from './log.js';
-import { isDate } from './dates.js';
-import { newId } from './model.js';
+import { isDate, addDays, daysBetween } from './dates.js';
+import { newId, setPeriodEnd } from './model.js';
 import { MIN_PASSCODE } from './crypto.js';
 
 const root = document.getElementById('app');
@@ -77,18 +77,32 @@ function createScreen() {
       try { r.state.settings.setupDone = true; r.state.lastBackup = r.exportedOn ?? r.state.lastBackup; await create(pass, r.state); render(); toast('Backup restored.'); } catch (x) { toast('Restore did not finish: ' + x.message); }
     }), { class: 'plain' }));
 }
-let last = { date: '', rough: false, margin: 4 };
+const blank = () => ({ date: '', rough: false, margin: 4, days: null });
+let last = blank();
 function renderSetup() {
   const next = () => { setupStep++; if (setupStep > 1) { change((s) => { s.settings.setupDone = true; }, { undo: false }); S.undo = []; } else render(); };
   if (setupStep === 0) {
-    const err = h('p', { class: 'error', role: 'alert' });
-    page(h('p', { class: 'step' }, '1 of 2'), h('h1', null, 'When did your last period start?'), field('First day', h('input', { type: 'date', max: today(), value: last.date, onchange: (e) => { last.date = e.target.value; } })),
-      h('label', { class: 'row' }, h('input', { type: 'checkbox', class: 'tick', checked: last.rough, onchange: (e) => { last.rough = e.target.checked; render(); } }), h('span', { class: 'grow' }, 'I only know roughly')), last.rough && marginPicker(last.margin, (v) => { last.margin = v; render(); }), err,
+    const err = h('p', { class: 'error', role: 'alert' }), extra = h('div', { class: 'stack' });
+    // Only this part is redrawn, so an open date picker is never closed by it.
+    const draw = () => {
+      const ok = isDate(last.date) && last.date <= today(), n = ok ? daysBetween(last.date, today()) + 1 : 0;
+      const list = Array.from({ length: Math.min(9, n) }, (_, i) => ({ id: i + 1, label: `${i + 1} day${i ? 's' : ''}` }));
+      if (n <= 14) list.push({ id: 'going', label: 'Still going' });
+      if (last.days !== null && !list.some((x) => x.id === last.days)) last.days = null;
+      extra.replaceChildren(...(last.rough ? [h('div', { class: 'field' }, 'How sure are you?', marginPicker(last.margin, (v) => { last.margin = v; draw(); }))] : ok ? [h('div', { class: 'field' }, 'How long did it last? (optional)', choices('How long did it last?', list, last.days, (v) => { last.days = v; draw(); }))] : []));
+    };
+    page(h('p', { class: 'step' }, '1 of 2'), h('h1', null, 'When did your last period start?'), field('First day', h('input', { type: 'date', max: today(), value: last.date, oninput: (e) => { last.date = e.target.value; draw(); } })),
+      h('label', { class: 'row' }, h('input', { type: 'checkbox', class: 'tick', checked: last.rough, onchange: (e) => { last.rough = e.target.checked; draw(); } }), h('span', { class: 'grow' }, 'I only know roughly')), extra, err,
       btn('Continue', () => {
         if (!isDate(last.date) || last.date > today()) { err.textContent = 'Choose a date that is not in the future, or skip.'; return; }
-        const { date, rough, margin } = last; last = { date: '', rough: false, margin: 4 };
-        change((s) => { if (rough) s.estimates.push({ id: newId(), date, margin }); else s.days[date] = { flow: 'period' }; }, { undo: false, quiet: true }); next();
+        const { date, rough, margin, days } = last; last = blank();
+        change((s) => {
+          if (rough) return void s.estimates.push({ id: newId(), date, margin });
+          const n = days === 'going' ? daysBetween(date, today()) + 1 : days ?? 1, list = Array.from({ length: n }, (_, i) => addDays(date, i));
+          if (days && days !== 'going') setPeriodEnd(s, list); else for (const d of list) s.days[d] = { flow: 'period' };
+        }, { undo: false, quiet: true }); next();
       }, { class: 'primary big' }), btn('I don’t remember', next, { class: 'big' }), btn('Skip', next, { class: 'plain' }));
+    draw();
   } else {
     page(h('p', { class: 'step' }, '2 of 2'), h('h1', null, 'Three things to know'), h('ul', { class: 'plainlist' }, h('li', null, 'Everything stays on this iPhone. Leaving the app locks it.'), h('li', null, 'Removing the Home Screen icon or clearing website data can delete everything. Save a backup to Files now and then.'), h('li', null, 'Forecasts are ranges based on your past dates. They are not medical advice and not contraception.')),
       btn('Start', next, { class: 'primary big' }), btn('Skip', next, { class: 'plain' }));

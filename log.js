@@ -1,14 +1,17 @@
 // Adding and editing entries: the day sheet, past periods, estimates and gap questions.
 import { S, change, analysis, today, undoLast, restoreTo } from './core.js';
-import { h, openSheet, btn, iconBtn, chip, choices, field, toast, ask } from './ui.js';
-import { addDays, fmtLong, fmtDayYear, isDate, daysBetween } from './dates.js';
-import { FLOWS, CATEGORIES, ITEMS, SEVERITY, CLOTS, MUCUS, OVTEST, SEX, NOT_CONTRACEPTION, copyDay, addPeriodRange, isPeriodFlow, newId } from './model.js';
+import { h, openSheet, btn, iconBtn, chip, choices, field, toast, ask, dateInput } from './ui.js';
+import { addDays, fmtLong, fmtDay, fmtDayYear, isDate, daysBetween } from './dates.js';
+import { FLOWS, CATEGORIES, ITEMS, SEVERITY, CLOTS, MUCUS, OVTEST, SEX, NOT_CONTRACEPTION, copyDay, addPeriodRange, setPeriodEnd, isPeriodFlow, newId } from './model.js';
 import { URGENT } from './insights.js';
+import { glyph, meter } from './icons.js';
 
 export const visibleCats = () => CATEGORIES.filter((c) => !S.state.settings.hidden.includes(c.id));
 
+const flowList = (cur) => [...FLOWS, ...(cur === 'period' ? [{ id: 'period', label: 'Level not noted' }] : [])].map((f) => ({ ...f, mark: f.id !== 'period' && meter(f.id) }));
+
 export function openDay(start = today()) {
-  let date = start, openItem = null, details = false, addingTag = false;
+  let date = start, openItem = null, details = false, addingTag = false, more = false;
   const opened = structuredClone(S.state), base = S.undo.length;
   let changed = false;
   const rec = () => S.state.days[date] ?? {};
@@ -29,9 +32,10 @@ export function openDay(start = today()) {
   };
   const items = (group, ids, label) => {
     const s = rec().s ?? {}, active = openItem?.startsWith(group + ':') ? openItem.slice(group.length + 1) : null;
-    return [h('div', { class: 'choices', role: 'group', 'aria-label': label }, ids.map((id) => {
+    return [h('div', { class: 'tiles', role: 'group', 'aria-label': label }, ids.map((id) => {
       const it = ITEMS[id], on = id in s;
-      return chip([it.label, on && s[id] ? h('span', { class: 'sev' }, SEVERITY[s[id]]) : null], on, () => tapItem(group, id), { 'data-k': group + ':' + id, 'aria-expanded': it.sev && on ? String(active === id) : null });
+      return h('button', { type: 'button', class: 'tile', 'aria-pressed': String(on), 'aria-expanded': it.sev && on ? String(active === id) : null, 'data-k': group + ':' + id, onclick: () => tapItem(group, id) },
+        h('span', { class: 'disc' }, glyph(id)), h('span', null, it.label), on && s[id] ? h('span', { class: 'sev' }, SEVERITY[s[id]]) : null);
     })),
     active && active in s && h('div', { class: 'sevrow', role: 'group', 'aria-label': ITEMS[active].label + ' severity, optional' },
       [1, 2, 3].map((n) => chip(SEVERITY[n], s[active] === n, () => { edit((r) => { r.s[active] = r.s[active] === n ? 0 : n; }); }, { 'data-k': 'sev' + n })),
@@ -97,16 +101,27 @@ export function openDay(start = today()) {
     cls: 'tall',
     render() {
       const r = rec(), cats = visibleCats();
-      const favs = S.state.settings.favorites.filter((id) => ITEMS[id] && cats.some((c) => c.id === ITEMS[id].cat));
+      let favs = S.state.settings.favorites.filter((id) => ITEMS[id] && cats.some((c) => c.id === ITEMS[id].cat));
+      // One-of-three rows (energy, sleep) stay whole. Everything else appears once: in Favorites or under More.
+      const single = (id) => ITEMS[id].single, up = cats.filter((c) => c.single && favs.some((id) => ITEMS[id].cat === c.id));
+      favs = favs.filter((id) => !single(id));
+      const left = cats.filter((c) => !up.includes(c)).map((c) => ({ id: c.id, label: c.label, ids: c.items.map((i) => i.id).filter((id) => !favs.includes(id)) })).filter((g) => g.ids.length);
+      // Categories with a single button share one row instead of taking a heading each.
+      const lone = left.filter((g) => ['bloating', 'acne'].includes(g.id)), rest = left.filter((g) => !lone.includes(g));
+      if (lone.length) rest.splice(Math.min(1, rest.length), 0, { id: 'body', label: lone.length > 1 ? 'Bloating and skin' : lone[0].id === 'acne' ? 'Skin' : 'Bloating', ids: lone.flatMap((g) => g.ids) });
+      const logged = rest.flatMap((g) => g.ids).filter((id) => id in (r.s ?? {})).map((id) => ITEMS[id].label), openRest = more || (!favs.length && !up.length);
       const tags = S.state.tags.filter((t) => !t.off || r.tags?.includes(t.id));
       const next = addDays(date, 1);
       return [
         h('div', { class: 'daynav' }, iconBtn('left', 'Previous day', () => go(addDays(date, -1)), { 'data-k': 'prev' }),
-          h('input', { type: 'date', 'aria-label': 'Date being edited', value: date, max: today(), 'data-k': 'date', onchange: (e) => { if (e.target.value > today()) { toast('Future days cannot be logged.'); sheet.update(); } else go(e.target.value); } }),
+          dateInput(date, (v) => { if (v > today()) { toast('Future days cannot be logged.'); sheet.update(); } else go(v); }, { 'aria-label': 'Date being edited', max: today(), 'data-k': 'date' }),
           iconBtn('right', 'Next day', () => go(next), { 'data-k': 'next', disabled: next > today() && !S.state.days[next] })),
-        !S.state.settings.hidden.includes('flow') && [h('h3', { class: 'first' }, 'Flow'), choices('Flow', r.flow === 'period' ? [...FLOWS, { id: 'period', label: 'Level not noted' }] : FLOWS, r.flow, (v) => set('flow', v), { cls: 'flow' }), bleedingBox(r)],
+        !S.state.settings.hidden.includes('flow') && [h('h3', { class: 'first' }, 'Flow'), choices('Flow', flowList(r.flow), r.flow, (v) => set('flow', v), { cls: 'flow' }), isPeriodFlow(r.flow) && h('div', { class: 'choices' }, chip('Last day of this period', r.last, () => set('last', !r.last), { 'data-k': 'last' })), bleedingBox(r)],
         favs.length > 0 && [h('h3', null, 'Favorites'), items('fav', favs, 'Favorites')],
-        cats.map((c) => [h('h3', null, c.label), items(c.id, c.items.map((i) => i.id), c.label)]),
+        up.map((c) => [h('h3', null, c.label), items(c.id, c.items.map((i) => i.id), c.label)]),
+        rest.length > 0 && h('div', { class: 'more' },
+          h('button', { type: 'button', class: 'row', 'aria-expanded': String(openRest), 'data-k': 'moresym', onclick: () => { more = !openRest; sheet.update(); } }, h('span', { class: 'grow' }, 'More symptoms', h('small', null, logged.length ? 'Logged: ' + logged.join(', ') : rest.map((g) => g.label).join(', '))), h('span', { class: 'plus', 'aria-hidden': 'true' }, openRest ? '–' : '+')),
+          openRest && h('div', { class: 'stack' }, rest.map((g) => [h('h3', null, g.label), items(g.id, g.ids, g.label)]))),
         h('h3', null, 'Tags'), h('div', { class: 'choices', role: 'group', 'aria-label': 'Tags' }, tags.map((t) => chip(t.name, r.tags?.includes(t.id), () => edit((x) => { x.tags = x.tags?.includes(t.id) ? x.tags.filter((i) => i !== t.id) : [...(x.tags ?? []), t.id]; }), { 'data-k': 'tag:' + t.id })),
           !addingTag && btn('+ New tag', () => { addingTag = true; sheet.update(); sheet.el.querySelector('[data-k=newtag]').focus(); }, { class: 'plain', 'data-k': 'addtag' })),
         addingTag && h('form', { class: 'inline', onsubmit: (e) => { e.preventDefault(); addTag(e.target.elements[0]); } }, h('input', { type: 'text', 'aria-label': 'New tag name', maxlength: 40, 'data-k': 'newtag', autocomplete: 'off' }), h('button', { class: 'btn primary', type: 'submit' }, 'Add')),
@@ -132,14 +147,34 @@ export function openDay(start = today()) {
   return sheet;
 }
 
+/** Asks how long a period lasted. Nothing is filled in until a day is chosen. */
+export function openEnd(p, title = 'What was the last day?') {
+  const max = Math.max(1, Math.min(14, daysBetween(p.start, today()) + 1)), first = p.length;
+  openSheet({
+    title, cls: 'small',
+    render: (s) => [h('p', null, `This period started on ${fmtDay(p.start)}. Empty days up to the last one will be logged as period days. You can edit any of them later.`),
+      h('div', { class: 'choices days', role: 'group', 'aria-label': 'Last day' }, Array.from({ length: Math.max(0, max - first + 1) }, (_, i) => first + i).map((n) => { const d = addDays(p.start, n - 1); return chip([h('strong', null, fmtDay(d)), h('small', null, `${n} day${n === 1 ? '' : 's'}`)], false, () => { const before = structuredClone(S.state); if (!change((st) => setPeriodEnd(st, Array.from({ length: n }, (_, k) => addDays(p.start, k))))) return; s.close(); toast(`Saved: ${n} day${n === 1 ? '' : 's'}.`, { label: 'Undo', run: () => restoreTo(before) }); }); }))],
+    foot: (s) => [btn('Not sure', () => s.close())],
+  });
+}
+
+/** One tap from Today while a period may still be going. */
+export async function stillBleeding(p, flow) {
+  const t = today(), gap = Array.from({ length: Math.max(0, daysBetween(p.end, t) - 1) }, (_, i) => addDays(p.end, i + 1)).filter((d) => !S.state.days[d]?.flow);
+  const fill = gap.length > 0 && isPeriodFlow(flow) && await ask({ title: 'And the days in between?', body: `Nothing is logged for ${gap.length === 1 ? fmtDay(gap[0]) : `${fmtDay(gap[0])} to ${fmtDay(gap.at(-1))}`}. Was there bleeding then too?`, ok: 'Yes, log them', cancel: 'Leave empty' });
+  if (!S.state) return;
+  const before = structuredClone(S.state);
+  if (change((s) => { for (const d of fill ? gap : []) (s.days[d] ??= {}).flow = 'period'; (s.days[t] ??= {}).flow = flow; })) toast('Logged for today', { label: 'Undo', run: () => restoreTo(before) });
+}
+
 /** Fill in a past period in one go. */
 export function openRange(near = null) {
   let from = near ?? '', to = '', err = '';
   openSheet({
     title: 'Add a past period',
     render: () => [h('p', null, 'Use this for dates you are sure about. Days that already have a flow level keep it.'),
-      field('First day', h('input', { type: 'date', max: today(), value: from, onchange: (e) => { from = e.target.value; } })),
-      field('Last day', h('input', { type: 'date', max: today(), value: to, onchange: (e) => { to = e.target.value; } }), 'Leave empty to add only the first day.'),
+      field('First day', h('input', { type: 'date', max: today(), value: from, oninput: (e) => { from = e.target.value; } })),
+      field('Last day', h('input', { type: 'date', max: today(), value: to, oninput: (e) => { to = e.target.value; } }), 'Leave empty to add only the first day.'),
       err && h('p', { class: 'error', role: 'alert' }, err)],
     foot: (s) => [btn('Cancel', () => s.close()), btn('Add as logged', async () => {
       const end = to || from; err = '';
@@ -151,7 +186,7 @@ export function openRange(near = null) {
       if (err) return s.update();
       if (n > 14 && !(await ask({ title: `Add ${n} days?`, body: `This logs bleeding on every day from ${fmtDayYear(from)} to ${fmtDayYear(end)}.`, ok: 'Add' }))) return;
       let res; const before = structuredClone(S.state);
-      if (!change((st) => { res = addPeriodRange(st, from, end, Array.from({ length: n }, (_, i) => addDays(from, i))); })) return;
+      if (!change((st) => { const ds = Array.from({ length: n }, (_, i) => addDays(from, i)); res = addPeriodRange(st, from, end, ds); if (to && to < today()) setPeriodEnd(st, ds); })) return;
       s.close();
       const bits = [res.kept.length && `${res.kept.length} already logged and kept`, res.changed.length && `${res.changed.length} changed from spotting or none`].filter(Boolean).join(', ');
       toast(`Added${bits ? ` (${bits})` : ''}.`, { label: 'Undo', run: () => restoreTo(before) });
@@ -169,7 +204,7 @@ export function openEstimates(near = null) {
     render(s) {
       const covered = analysis().covered;
       return [h('p', null, 'For a period you remember only roughly. It is shown with an outline, and stays separate from logged days.'),
-        field('It started around', h('input', { type: 'date', max: today(), value: date, onchange: (e) => { date = e.target.value; } })),
+        field('It started around', h('input', { type: 'date', max: today(), value: date, oninput: (e) => { date = e.target.value; } })),
         h('div', { class: 'field' }, 'How sure are you?', marginPicker(margin, (v) => { margin = v; s.update(); })),
         err && h('p', { class: 'error', role: 'alert' }, err),
         btn('Add estimate', async () => {

@@ -1,6 +1,6 @@
 // The one-page doctor summary: a readable preview, and a PDF drawn on the phone.
 import { S, today } from './core.js';
-import { h, openSheet, btn, field, toggle, toast } from './ui.js';
+import { h, openSheet, btn, field, toggle, toast, dateInput } from './ui.js';
 import { addDays, isDate, fmtDayYear } from './dates.js';
 import { doctorSummary } from './insights.js';
 import { exportSheet } from './files.js';
@@ -56,7 +56,7 @@ export function openSummary() {
     title: 'Doctor summary', cls: 'tall',
     render(s) {
       const ok = isDate(from) && isDate(to) && from <= to, d = ok && make(), any = Object.values(S.state.settings.modules).some(Boolean);
-      return [h('div', { class: 'two' }, field('From', h('input', { type: 'date', value: from, max: to, 'data-k': 'f', onchange: (e) => { from = e.target.value; s.update(); } })), field('To', h('input', { type: 'date', value: to, max: today(), 'data-k': 't', onchange: (e) => { to = e.target.value; s.update(); } }))),
+      return [h('div', { class: 'two' }, field('From', dateInput(from, (v) => { from = v; s.update(); }, { max: to, 'data-k': 'f' })), field('To', dateInput(to, (v) => { to = v; s.update(); }, { max: today(), 'data-k': 't' }))),
         S.state.tags.length > 0 && toggle('Include my tags', tags, (v) => { tags = v; s.update(); }), any && toggle('Include optional tracking', modules, (v) => { modules = v; s.update(); }),
         h('p', { class: 'hint' }, 'Notes are never included.'),
         ok ? h('article', { class: 'paper', tabindex: 0, 'aria-label': 'Summary preview' }, h('h3', null, d.title), h('p', null, d.sub), d.sections.map((x) => [h('h4', null, x.title), h('table', null, x.head && h('thead', null, h('tr', null, x.head.map((c) => h('th', { scope: 'col' }, c)))), h('tbody', null, x.rows.map((r) => h('tr', null, r.map((c) => h('td', null, c))))))]), h('p', { class: 'hint' }, d.foot)) : h('p', { class: 'error', role: 'alert' }, 'The first date must be before the last date.')];

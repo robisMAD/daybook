@@ -30,7 +30,7 @@ export const iconBtn = (name, label, onclick, props = {}) => h('button', { type:
 export const chip = (label, on, onclick, props = {}) => h('button', { type: 'button', 'aria-pressed': on ? 'true' : 'false', onclick, ...props, class: 'chip ' + (props.class ?? '') }, label);
 /** Choose one of a few. Choosing the active one again clears it when allowClear is set. */
 export function choices(label, list, value, onpick, { k = label, allowClear = true, cls = '' } = {}) {
-  return h('div', { class: 'choices ' + cls, role: 'group', 'aria-label': label }, list.map((o) => chip(o.label, value === o.id, () => onpick(allowClear && value === o.id ? null : o.id), { 'data-k': `${k}:${o.id}` })));
+  return h('div', { class: 'choices ' + cls, role: 'group', 'aria-label': label }, list.map((o) => chip(o.mark ? [o.mark, o.label] : o.label, value === o.id, () => onpick(allowClear && value === o.id ? null : o.id), { 'data-k': `${k}:${o.id}` })));
 }
 export const toggle = (label, on, onchange, note, k = label) => h('label', { class: 'row' }, h('span', { class: 'grow' }, label, note && h('small', null, note)),
   h('input', { type: 'checkbox', role: 'switch', class: 'switch', checked: on, 'data-k': 'sw:' + k, onchange: (e) => onchange(e.target.checked) }));
@@ -92,5 +92,12 @@ export function toast(text, action, ms = 6000) {
   toastTimer = setTimeout(hideToast, ms);
 }
 export function hideToast() { clearTimeout(toastTimer); toastEl?.remove(); toastEl = null; }
+
+/** iPhones report a change on every turn of the date wheel, so there we wait until the picker is closed. */
+const wheel = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+export function dateInput(value, onpick, props = {}) {
+  let last = value ?? '';
+  return h('input', { type: 'date', value: last, ...props, [wheel ? 'onblur' : 'onchange']: (e) => { if (e.target.value !== last) { last = e.target.value; onpick(last); } } });
+}
 
 export const field = (label, input, note) => h('label', { class: 'field' }, label, input, note && h('small', null, note));

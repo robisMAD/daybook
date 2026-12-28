@@ -1,10 +1,11 @@
 // The three tabs: Today, Calendar, Insights.
 import { S, change, analysis, today } from './core.js';
-import { h, btn, iconBtn, linkRow, openSheet, chip, choices, toggle } from './ui.js';
+import { h, btn, icon, iconBtn, linkRow, openSheet, chip, choices, toggle } from './ui.js';
 import { addDays, daysBetween, fmtDay, fmtDayYear, fmtLong, fmtMonth, fmtRange, weekday } from './dates.js';
 import { ITEMS, SEVERITY, flowLabel, isPeriodFlow, CLOTS, MUCUS, OVTEST, SEX, FACTORS, VIEWS, NOT_CONTRACEPTION, PAUSE_REASONS } from './model.js';
 import { explain, median, RULES } from './predict.js';
-import { openDay, openRange, openEstimates, openGap } from './log.js';
+import { openDay, openRange, openEstimates, openGap, openEnd, stillBleeding } from './log.js';
+import { glyph, meter } from './icons.js';
 import { symptomCounts, bleeding, pain, gaps, moodGrid, carePrompts, URGENT } from './insights.js';
 
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
@@ -35,40 +36,52 @@ function forecastText(a) {
   if (f.status === 'no-start') return { big: 'Nothing to count from yet', small: 'Log or estimate a period start to begin.' };
   if (f.status === 'gap') return { big: 'Waiting for a missing period', small: 'Add it, or a rough estimate, to continue.' };
   if (!f.from) return { big: 'Still learning', small: 'A range appears after the first completed cycle.' };
-  const learning = f.status === 'learning' ? `Still learning: ${plural(f.n, 'completed cycle')} so far, so this is very broad.` : f.wide ? 'A wide range, because your cycles vary.' : `From your last ${f.n} usable cycles.`;
+  const learning = f.status === 'learning' ? `Still learning. The range gets narrower after ${RULES.minCycles} full cycles (${f.n} so far).` : f.wide ? 'A wide range, because your cycles vary.' : `Based on your last ${f.n} cycles.`;
   if (f.passed) return { big: fmtRange(f.from, f.to), small: 'That range has passed with no new period logged. Cycles can run longer than earlier ones.', range: true };
-  return { big: fmtRange(f.from, f.to), small: learning, range: true };
+  const a1 = daysBetween(today(), f.from), b1 = daysBetween(today(), f.to);
+  return { big: fmtRange(f.from, f.to), when: f.inside ? 'You are inside this range now' : `In ${a1} to ${b1} days`, small: learning, range: true };
 }
 
-function ruler(a) {
-  const f = a.forecast, c = a.current; if (!c || a.cycleDay < 1) return null;
-  const max = Math.max(a.cycleDay, f.hi ? f.hi + c.margin + 1 : 0, 14) + 1, pct = (d) => `${(d / max) * 100}%`;
-  const p = c.period;
-  return h('div', { class: 'ruler', 'aria-hidden': 'true' },
-    h('div', { class: 'track' },
-      p && h('span', { class: 'seg logged', pos: { left: 0, width: pct(p.length) } }),
-      !p && h('span', { class: 'seg est', pos: { left: 0, width: pct(Math.max(1, c.margin)) } }),
-      f.from && h('span', { class: 'seg fc', pos: { left: pct(daysBetween(c.start, f.from)), width: pct(daysBetween(f.from, f.to) + 1) } }),
-      h('span', { class: 'now', pos: { left: pct(a.cycleDay - 0.5) } })),
-    h('div', { class: 'ends' }, h('span', null, (p ? '' : '~') + fmtDay(c.start)), h('span', null, f.to ? fmtDay(f.to) : '')));
+/** Today's entries: icons for flow and symptoms, words for the rest. */
+function loggedTiles(t) {
+  const r = S.state.days[t], all = daySummary(t); if (!all.length) return null;
+  const ids = Object.entries(r.s ?? {}).filter(([id]) => !S.state.settings.hidden.includes(ITEMS[id].cat)), flow = r.flow && r.flow !== 'period' ? r.flow : null;
+  const rest = all.slice((r.flow ? 1 : 0) + ids.length); if (r.flow && !flow) rest.unshift(flowLabel(r.flow));
+  const tile = (g, l) => h('li', { class: 'tile' }, h('span', { class: 'disc on' }, g), h('span', null, l));
+  return [(flow || ids.length > 0) && h('ul', { class: 'tiles' }, flow && tile(meter(flow), flow === 'none' || flow === 'spotting' ? flowLabel(flow) : flowLabel(flow) + ' flow'), ids.map(([id, v]) => tile(glyph(id), ITEMS[id].label + (v ? `, ${SEVERITY[v].toLowerCase()}` : '')))),
+    rest.length > 0 && h('ul', { class: 'tagsline' }, rest.map((x) => h('li', null, x)))];
+}
+
+/** The current cycle as a ring, clockwise from the top. It stays open at the top because nobody knows where it will end. */
+function ring(a) {
+  const f = a.forecast, c = a.current, on = c && a.cycleDay > 0, p = c?.period, R = 88, GAP = 0.07;
+  const max = on ? Math.max(a.cycleDay, f.hi ? f.hi + c.margin + 1 : 0, 14) + 1 : 1;
+  const at = (d) => (GAP / 2 + (1 - GAP) * (d / max)) * 2 * Math.PI, xy = (t) => `${(100 + R * Math.sin(t)).toFixed(2)} ${(100 - R * Math.cos(t)).toFixed(2)}`;
+  const arc = (d0, d1, cls) => { const t0 = at(d0), t1 = at(Math.min(max, Math.max(d1, d0 + 0.05))); return h('path', { d: `M${xy(t0)}A${R} ${R} 0 ${t1 - t0 > Math.PI ? 1 : 0} 1 ${xy(t1)}`, class: cls }); };
+  const [nx, ny] = on ? xy(at(a.cycleDay - 0.5)).split(' ') : [];
+  return h('div', { class: 'ringbox' },
+    h('svg', { viewBox: '0 0 200 200', 'aria-hidden': 'true' }, arc(0, max, 'r-track'),
+      on && p && arc(0.35, p.length - 0.35, 'r-logged'), on && !p && [arc(0.35, Math.max(1.5, c.margin), 'r-logged'), arc(0.35, Math.max(1.5, c.margin), 'r-hollow')],
+      on && f.from && arc(daysBetween(c.start, f.from), daysBetween(c.start, f.to) + 1, 'r-fc'), on && h('circle', { cx: nx, cy: ny, r: 7.5, class: 'r-now' })),
+    h('div', { class: 'ringtext' }, h('span', { class: 'date' }, fmtLong(today())),
+      on ? [h('strong', null, a.cycleDay), h('span', { class: 'cd' }, c.kind === 'estimate' ? 'About this cycle day' : 'Cycle day')] : h('span', { class: 'cd' }, 'No start date yet')));
 }
 
 export function renderToday() {
-  const a = analysis(), t = today(), f = forecastText(a), log = daySummary(t), st = S.state;
+  const a = analysis(), t = today(), f = forecastText(a), st = S.state;
   const lastSafe = st.lastBackup ?? st.created, stale = Object.keys(st.days).length > 0 && daysBetween(lastSafe, t) >= 30 && (!st.backupSnooze || st.backupSnooze <= t);
   const care = carePrompts(st, a, t);
   return [
-    h('p', { class: 'date' }, fmtLong(t)),
-    h('section', { class: 'hero', 'aria-label': 'Current cycle' },
-      a.current && a.cycleDay > 0
-        ? h('p', { class: 'dayno' }, a.current.kind === 'estimate' ? 'About day ' : 'Day ', h('strong', null, a.cycleDay))
-        : h('p', { class: 'dayno quiet' }, 'No start date yet'),
-      a.current && h('p', { class: 'sub' }, a.current.kind === 'estimate' ? `Counted from your estimate, around ${fmtDay(a.current.start)}` : `Counted from ${fmtDay(a.current.start)}`),
-      ruler(a)),
+    h('section', { class: 'hero', 'aria-label': 'Current cycle' }, ring(a),
+      a.current && a.cycleDay > 0 ? h('ul', { class: 'legend' }, h('li', null, h('span', { class: 'key ' + (a.current.period ? 'logged' : 'est') }), a.current.period ? `Period from ${fmtDay(a.current.start)}` : `Your estimate, around ${fmtDay(a.current.start)}`), h('li', null, h('span', { class: 'key now' }), 'Today'), a.forecast.from && h('li', null, h('span', { class: 'key fc' }), 'Forecast'))
+        : btn('Add your last period', () => openRange())),
+    a.open && h('section', { class: 'card ask' }, h('h2', null, 'Still bleeding today?'),
+      h('div', { class: 'choices flow' }, [['spotting', 'Spotting'], ['light', 'Light'], ['medium', 'Medium'], ['heavy', 'Heavy']].map(([id, l]) => chip([meter(id), l], false, () => stillBleeding(a.open, id), { 'data-k': 'sb' + id }))),
+      btn('No, it has ended', () => openEnd(a.open), { class: 'plain' })),
     care.map((c) => h('section', { class: 'card care' }, h('p', null, c.text), h('p', null, URGENT), btn('Hide this', () => change((s) => { s.dismissed[c.id] = true; }), { class: 'plain' }))),
-    h('section', { class: 'card fcard' }, h('h2', null, h('span', { class: 'key fc', 'aria-hidden': 'true' }), 'Forecast: next period may start'), h('p', { class: f.range ? 'range' : 'range words' }, f.big), h('p', { class: 'sub' }, f.small), btn('Why this estimate?', whySheet, { class: 'plain' })),
+    h('section', { class: 'card fcard' }, h('h2', null, h('span', { class: 'key fc', 'aria-hidden': 'true' }), 'Forecast: next period may start'), h('p', { class: f.range ? 'range' : 'range words' }, f.big), f.when && h('p', { class: 'when' }, f.when), h('p', { class: 'sub' }, f.small), btn('Why this estimate?', whySheet, { class: 'plain' })),
     a.askAbout.slice(-1).map((c) => h('section', { class: 'card' }, h('p', null, c.length === null ? `It has been ${daysBetween(c.start, t)} days since the last start. Was a period missed in the log?` : `There is a ${c.length}-day gap from ${fmtDayYear(c.start)}. Was a period missed in the log?`), btn('Answer', () => openGap(c)))),
-    h('section', { class: 'card' }, h('h2', null, h('span', { class: 'key logged', 'aria-hidden': 'true' }), 'Logged today'), log.length ? h('ul', { class: 'tagsline' }, log.map((x) => h('li', null, x))) : h('p', { class: 'sub' }, 'Nothing logged yet.')),
+    h('section', { class: 'card' }, h('h2', null, 'Logged today'), loggedTiles(t) ?? h('p', { class: 'sub' }, 'Nothing yet. Tap Log to add how today is going.')),
     stale && h('section', { class: 'card' }, h('p', null, st.lastBackup ? `Your last backup was ${daysBetween(st.lastBackup, t)} days ago.` : 'You have no backup yet. If this app is removed, the data goes with it.'), h('div', { class: 'inline' }, btn('Back up', () => S.openBackup()), btn('In a week', () => change((s) => { s.backupSnooze = addDays(t, 7); }), { class: 'plain' }))),
     h('div', { class: 'logbar' }, btn('Log', () => openDay(), { class: 'primary log', 'aria-label': 'Log today' })),
   ];
@@ -83,17 +96,19 @@ export function renderCalendar() {
   const a = analysis(), t = today(), f = a.forecast; month ??= t.slice(0, 8) + '01';
   const est = {}; for (const e of S.state.estimates) if (!a.covered.includes(e.id)) for (let i = -e.margin; i <= e.margin; i++) est[addDays(e.date, i)] = i === 0 ? 2 : 1;
   const lead = weekday(month), next = (addDays(month, 31)).slice(0, 8) + '01', prev = addDays(month, -1).slice(0, 8) + '01', n = daysBetween(month, next);
+  const used = new Set();
   const cells = Array.from({ length: n }, (_, i) => {
     const d = addDays(month, i), r = S.state.days[d], future = d > t;
     let kind = null, tag = '';
-    if (isPeriodFlow(r?.flow)) { kind = 'logged'; tag = { period: 'Per', light: 'Light', medium: 'Med', heavy: 'Heavy' }[r.flow]; }
+    if (isPeriodFlow(r?.flow)) { kind = 'logged'; tag = { period: 'Period', light: 'Light', medium: 'Medium', heavy: 'Heavy' }[r.flow]; }
     else if (r?.flow === 'spotting') { kind = 'spot'; tag = 'Spot'; }
-    else if (est[d]) { kind = 'est'; tag = 'Est'; }
-    else if (f.from && d >= f.from && d <= f.to && d >= t) { kind = 'fc'; tag = 'Fcst'; }
+    else if (est[d]) { kind = 'est'; tag = 'Around'; }
+    else if (f.from && d >= f.from && d <= f.to && d >= t) { kind = 'fc'; tag = 'Maybe'; }
     const sum = daySummary(d), other = sum.filter((x) => !r?.flow || x !== flowLabel(r.flow)).length;
+    if (kind) used.add(kind); if (other > 0) used.add('dot');
     const label = [fmtLong(d), d === t && 'today', kind && NAME[kind], ...sum].filter(Boolean).join(', ') + (sum.length || future ? '' : ', nothing logged');
-    return h('button', { type: 'button', class: `cell ${kind ?? ''}${d === t ? ' today' : ''}${future ? ' future' : ''}`, 'aria-label': label, 'aria-current': d === t ? 'date' : null, 'data-k': 'c' + d, onclick: () => (future && !r ? futureInfo(d, kind) : openDay(d)) },
-      h('span', { class: 'num' }, i + 1), h('span', { class: 'lab', 'aria-hidden': 'true' }, tag), other > 0 && h('span', { class: 'more-dot', 'aria-hidden': 'true' }));
+    return h('button', { type: 'button', class: `cell ${kind ?? ''}${kind === 'logged' && weekday(d) < 6 && i + 1 < n && isPeriodFlow(S.state.days[addDays(d, 1)]?.flow) ? ' join' : ''}${d === t ? ' today' : ''}${future ? ' future' : ''}`, 'aria-label': label, 'aria-current': d === t ? 'date' : null, 'data-k': 'c' + d, onclick: () => (future && !r ? futureInfo(d, kind) : openDay(d)) },
+      h('span', { class: 'num' }, i + 1), h('span', { class: 'lab', 'aria-hidden': 'true' }, tag), h('span', { class: 'dots', 'aria-hidden': 'true' }, Array.from({ length: Math.min(3, other) }, () => h('i'))));
   });
   const go = (m) => { month = m; S.refresh(); };
   return [
@@ -101,7 +116,8 @@ export function renderCalendar() {
     h('div', { class: 'grid heads', 'aria-hidden': 'true' }, ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((x) => h('span', null, x))),
     h('div', { class: 'grid', role: 'group', 'aria-label': fmtMonth(month) }, Array.from({ length: lead }, () => h('span')), cells),
     month.slice(0, 7) !== t.slice(0, 7) && btn('Back to this month', () => go(null), { class: 'plain' }),
-    h('ul', { class: 'legend' }, h('li', null, h('span', { class: 'key logged' }), 'Logged period'), h('li', null, h('span', { class: 'key spot' }), 'Logged spotting'), h('li', null, h('span', { class: 'key est' }), 'Your estimate'), h('li', null, h('span', { class: 'key fc' }), 'Forecast'), h('li', null, h('span', { class: 'key dot' }), 'Other entries')),
+    used.size > 0 && h('ul', { class: 'legend' }, [['logged', 'Logged period'], ['spot', 'Logged spotting'], ['est', 'Your estimate'], ['fc', 'Forecast: may start'], ['dot', 'Other entries']].filter(([k]) => used.has(k)).map(([k, l]) => h('li', null, h('span', { class: 'key ' + k }), l))),
+    f.from && !f.passed && !used.has('fc') && h('button', { type: 'button', class: 'nextfc', 'data-k': 'nextfc', onclick: () => go((f.from > t ? f.from : t).slice(0, 8) + '01') }, h('span', { class: 'key fc', 'aria-hidden': 'true' }), h('span', { class: 'grow' }, h('small', null, 'Next forecast'), h('strong', null, fmtRange(f.from, f.to))), icon('right')),
     h('div', { class: 'card list' }, linkRow('Add a past period', 'For dates you are sure about', () => openRange()), linkRow('Add an estimate', 'For “around the 5th”', () => openEstimates())),
   ];
 }
@@ -111,7 +127,7 @@ function futureInfo(d, kind) {
 
 // ---- insights -------------------------------------------------------------
 let moodItem = 'any', moodAlign = 'next';
-const LEFT = { estimate: 'uses an estimate', marked: 'left out by you', paused: 'overlaps a pause', gap: 'possible missed period' };
+const LEFT = { estimate: 'based on your estimate', marked: 'you left it out', paused: 'overlaps a pause', gap: 'a period may be missing' };
 
 export function cycleSheet(start) {
   const find = () => analysis().cycles.find((c) => c.start === start);
@@ -122,8 +138,9 @@ export function cycleSheet(start) {
       const m = S.state.cycleMarks[start] ?? { factors: c.factors, exclude: c.leftOut === 'marked' };
       const set = (x) => { change((st) => { const v = { ...m, ...x }; for (const k of Object.keys(st.cycleMarks)) if (Math.abs(daysBetween(k, start)) <= 7 && k !== start && !analysis().cycles.some((o) => o.start === k)) delete st.cycleMarks[k]; if (v.factors.length || v.exclude) st.cycleMarks[start] = v; else delete st.cycleMarks[start]; }); s.update(); };
       return [
-        h('p', null, c.kind === 'estimate' ? `Start is your estimate, ± ${c.margin} days. ` : 'Start is logged. ', c.length === null ? 'This cycle is still going.' : `It lasted ${c.approx ? 'about ' : ''}${c.length} days.`, c.period && ` Bleeding was logged across ${plural(c.period.length, 'day')}.`),
-        c.leftOut && h('p', null, `Not used in forecasts: ${LEFT[c.leftOut]}.`),
+        h('p', null, c.kind === 'estimate' ? `Start is your estimate, ± ${c.margin} days. ` : 'Start is logged. ', c.length === null ? 'This cycle is still going.' : `It lasted ${c.approx ? 'about ' : ''}${c.length} days.`, c.period && (c.period.known ? ` Bleeding lasted ${plural(c.period.length, 'day')}.` : c.period.length === 1 ? ' Only the first day of bleeding is logged.' : ` ${c.period.length} days of bleeding are logged so far.`)),
+        c.period && !c.period.known && btn('Add how long it lasted', () => { s.close(); openEnd(c.period); }),
+        c.leftOut && h('p', null, `Not counted in forecasts: ${LEFT[c.leftOut]}.`),
         h('h3', null, 'Affected by'), h('div', { class: 'choices', role: 'group', 'aria-label': 'Affected by' }, FACTORS.map((x) => chip(x.label, m.factors.includes(x.id), () => set({ factors: m.factors.includes(x.id) ? m.factors.filter((i) => i !== x.id) : [...m.factors, x.id] }), { 'data-k': x.id }))),
         toggle('Leave out of forecasts', m.exclude, (v) => set({ exclude: v }), 'Your entries stay. Only the calculation changes.'),
         c.longGap && btn(c.gapAnswer ? 'Change your answer about the gap' : 'Was a period missed?', () => { s.close(); openGap(c); }),
@@ -140,11 +157,12 @@ function cycleBars(a) {
     const w = (n) => `${(n / max) * 100}%`, state = c.length === null ? `day ${len(c)}, ongoing` : `${c.approx ? 'about ' : ''}${c.length} days`;
     return h('button', { type: 'button', class: 'bar', 'data-k': 'cy' + c.start, onclick: () => cycleSheet(c.start) },
       h('span', { class: 'barhead' }, h('span', null, (c.kind === 'estimate' ? '~' : '') + fmtDayYear(c.start)), h('span', null, state)),
-      h('span', { class: `barline ${c.approx ? 'approx' : ''} ${c.length === null ? 'open' : ''}`, pos: { width: w(len(c)) }, 'aria-hidden': 'true' }, c.period && h('span', { class: 'bleed', pos: { width: `${Math.min(100, (c.period.length / len(c)) * 100)}%` } })),
-      (c.leftOut || c.factors.length > 0) && h('small', null, [...c.factors.map((f) => by(FACTORS, f)), c.leftOut && `not used: ${LEFT[c.leftOut]}`].filter(Boolean).join(' · ')));
+      h('span', { class: `barline ${c.approx ? 'approx' : ''} ${c.length === null ? 'open' : ''}`, pos: { width: w(len(c)) }, 'aria-hidden': 'true' }, c.period && h('span', { class: 'bleed', pos: { width: `${Math.min(100, (c.period.length / len(c)) * 100)}%` } }, c.period.known && c.period.length > 1 && c.period.length / max > 0.06 ? c.period.length : null)),
+      (c.leftOut || c.factors.length > 0) && h('small', null, [...c.factors.map((f) => by(FACTORS, f)), c.leftOut && `not counted: ${LEFT[c.leftOut]}`].filter(Boolean).join(' · ')));
   }));
 }
 
+const big = (v, label, note) => h('div', { class: 'bigstat' }, h('dt', null, label, note && h('small', null, note)), h('dd', null, h('strong', null, v ?? '–'), v !== null && v !== undefined && h('span', null, v === 1 ? 'day' : 'days')));
 const stat = (k, v) => h('div', { class: 'stat' }, h('dt', null, k), h('dd', null, v));
 const table = (head, rows) => h('div', { class: 'scroll', tabindex: 0, role: 'region', 'aria-label': 'Table: ' + head.join(', ') }, h('table', null, h('thead', null, h('tr', null, head.map((x) => h('th', { scope: 'col' }, x)))), h('tbody', null, rows.map((r) => h('tr', null, r.map((x, i) => (i ? h('td', null, x) : h('th', { scope: 'row' }, x))))))));
 const card = (title, ...kids) => h('section', { class: 'card' }, h('h2', null, title), kids);
@@ -181,14 +199,15 @@ function bbtCard(a) {
 
 export function renderInsights() {
   const a = analysis(), st = S.state, t = today(), v = st.settings.views, m = st.settings.modules, out = [];
-  const lens = a.cycles.filter((c) => c.length !== null && !c.approx).map((c) => c.length);
+  const lens = a.cycles.filter((c) => c.length !== null && !c.approx).map((c) => c.length), known = a.periods.filter((p) => p.known);
   if (!Object.keys(st.days).length && !st.estimates.length) return [h('div', { class: 'empty' }, h('h2', null, 'Nothing to show yet'), h('p', null, 'This page describes what you have logged. Fill in past dates to get started sooner.'), btn('Add a past period', () => openRange(), { class: 'primary' }))];
   out.push(card('Cycles', a.cycles.length ? [
-    h('dl', { class: 'stats' }, stat('Middle length', lens.length ? `${median(lens)} days` : '–'), stat('Shortest to longest', lens.length ? (lens.length > 1 ? `${Math.min(...lens)} to ${Math.max(...lens)}` : `${lens[0]} only`) : '–'), stat('Middle bleeding length', a.periods.length ? plural(median(a.periods.map((p) => p.length)), 'day') : '–')),
-    a.usable.length < RULES.minCycles && h('p', { class: 'sub' }, `Still learning: ${plural(a.usable.length, 'usable completed cycle')} so far.`), cycleBars(a),
-    h('p', { class: 'hint' }, 'Solid part: logged bleeding. Dashed outline: uses an estimate. Tap a cycle to mark what affected it or leave it out.'), btn('Why this estimate?', whySheet, { class: 'plain' })] : h('p', null, 'No period start logged yet. Spotting does not start a cycle.')));
+    h('dl', { class: 'discs' }, lens.length < 2 ? big(lens[0], 'Cycle length', lens.length ? '1 cycle so far' : 'After your next period') : [big(median(lens), 'Typical cycle'), big(`${Math.min(...lens)}–${Math.max(...lens)}`, 'Shortest to longest')],
+      big(known.length ? median(known.map((p) => p.length)) : null, 'Typical bleeding', known.length ? null : 'Not enough logged')),
+    a.usable.length < RULES.minCycles && h('p', { class: 'sub' }, `Still learning: ${plural(a.usable.length, 'full cycle')} so far. Forecasts get narrower after ${RULES.minCycles}.`), cycleBars(a),
+    h('p', { class: 'hint' }, `Solid part: logged bleeding, in days.${a.cycles.some((c) => c.approx) ? ' Outline only: based on your estimate.' : ''} Tap a cycle for details.`), btn('Why this estimate?', whySheet, { class: 'plain' })] : h('p', null, 'No period start logged yet. Spotting does not start a cycle.')));
   const sc = symptomCounts(st, addDays(t, -89), t);
-  out.push(card('Symptoms, last 90 days', sc.items.length ? [table(['Symptom', 'Days logged', 'Strong'], sc.items.slice(0, 12).map((i) => [i.label, i.days, i.sev ? i.strong : '–'])), h('p', { class: 'hint' }, `You made entries on ${plural(sc.outOf, 'day')}. Days without a symptom entry are unknown, not symptom-free.`)] : h('p', null, 'No symptoms logged in this period.')));
+  out.push(card('Symptoms, last 90 days', sc.items.length ? [table(['Symptom', 'Days logged', 'Strong'], sc.items.slice(0, 12).map((i) => [i.label, i.days, i.sev ? i.strong : '–'])), h('p', { class: 'hint' }, `You made entries on ${plural(sc.outOf, 'day')}. Days without a symptom entry are unknown, not symptom-free.`)] : h('p', null, 'Nothing here yet. Tap Log on the Today tab to add how you feel.')));
 
   if (v.gaps) { const g = gaps(st, a, t); out.push(card('Cycle length, gaps and skin', h('dl', { class: 'stats' }, stat('Starts logged, last 12 months', g.starts), stat('Shortest to longest', g.lens.length ? `${g.shortest} to ${g.longest} days` : '–'), g.acne !== null && stat('Days with acne logged, last 12 months', g.acne)), a.askAbout.length > 0 && h('p', { class: 'sub' }, `${plural(a.askAbout.length, 'long gap')} waiting for your answer. Tap the cycle above.`))); }
   if (v.pain) {
@@ -198,7 +217,7 @@ export function renderInsights() {
       p.sexPain !== null && h('p', null, `Pain during or after sex logged on ${plural(p.sexPain, 'day')}.`)] : h('p', null, 'No pain logged yet.')));
   }
   if (v.mood) out.push(moodCard(a));
-  if (v.heavy) { const b = bleeding(st, a).slice(-6).reverse(); out.push(card('Bleeding details', b.length ? [table(['Start', 'Length', 'Changes', 'Most in a day', 'Clots', 'Leaks', 'Hourly'], b.map((r) => [fmtDay(r.start), `${r.length} d`, r.changeDays ? r.changes : '–', r.changeDays ? r.most : '–', r.clots, r.leaks, r.soak])), h('p', { class: 'hint' }, 'Clots, leaks and hourly soaking are counted in days. A dash means not logged.')] : h('p', null, 'No period logged yet.'))); }
+  if (v.heavy) { const b = bleeding(st, a).slice(-6).reverse(); out.push(card('Bleeding details', b.length ? [table(['Start', 'Length', 'Changes', 'Most in a day', 'Clots', 'Leaks', 'Hourly'], b.map((r) => [fmtDay(r.start), r.known ? `${r.length} d` : `${r.length}+ d`, r.changeDays ? r.changes : '–', r.changeDays ? r.most : '–', r.clots, r.leaks, r.soak])), h('p', { class: 'hint' }, 'Clots, leaks and hourly soaking are counted in days. A dash means not logged.')] : h('p', null, 'No period logged yet.'))); }
   if (m.bbt || m.mucus || m.ov || m.sex) {
     const since = a.current?.start ?? addDays(t, -30), rows = [], list = [['mucus', MUCUS, 'Cervical mucus'], ['ov', OVTEST, 'Ovulation test'], ['sex', SEX, 'Sexual activity']];
     for (const [k, l, name] of list) if (m[k]) for (const d of Object.keys(st.days)) if (d >= since && st.days[d][k]) rows.push([d, name, by(l, st.days[d][k])]);

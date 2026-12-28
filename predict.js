@@ -29,7 +29,7 @@ export function periods(days) {
     if (last && n - last.endN - 1 <= RULES.mergeGap) { last.endN = n; last.logged++; }
     else out.push({ startN: n, endN: n, logged: 1 });
   }
-  return out.map((p) => ({ start: fromNum(p.startN), end: fromNum(p.endN), logged: p.logged, length: p.endN - p.startN + 1 }));
+  return out.map((p) => ({ start: fromNum(p.startN), end: fromNum(p.endN), logged: p.logged, length: p.endN - p.startN + 1, closed: !!days[fromNum(p.endN)].last }));
 }
 
 /** Logged starts plus any user estimates that a logged period does not already cover. */
@@ -54,6 +54,8 @@ const isLong = (len, others) => (others.length >= RULES.minCycles
 
 export function analyse(state, today) {
   const { starts, covered, periods: ps } = findStarts(state);
+  // A single logged day usually means only the start was entered, so its length is not known.
+  for (const p of ps) p.known = p.closed || (p.logged > 1 && daysBetween(p.end, today) > RULES.mergeGap);
   const marks = {}, answers = {};
   // Give each mark to its single nearest cycle only.
   const attach = (map, into) => {
@@ -100,7 +102,10 @@ export function analyse(state, today) {
   const askAbout = pause ? [] : cycles.filter((c) => c.longGap && !c.gapAnswer && !c.leftOut);
   const current = cycles.at(-1) ?? null;
   const cycleDay = current ? daysBetween(current.start, today) + 1 : null;
-  return { cycles, periods: ps, covered, usable, askAbout, pause, current, cycleDay, forecast: forecast({ cycles, usable, current, pause }, today) };
+  // The latest period, if it may still be going and today is not logged yet.
+  const lp = ps.at(-1), since = lp ? daysBetween(lp.end, today) : 0;
+  const open = lp && !lp.closed && since >= 1 && since <= RULES.mergeGap + 1 && !state.days[today]?.flow && !(current && current.start > lp.start) ? lp : null;
+  return { open, cycles, periods: ps, covered, usable, askAbout, pause, current, cycleDay, forecast: forecast({ cycles, usable, current, pause }, today) };
 }
 
 /** How many days either side of the median, for 3 or more cycles. */
@@ -142,7 +147,7 @@ function forecast({ cycles, usable, current, pause }, today) {
 }
 
 const days = (n) => `${n} day${n === 1 ? '' : 's'}`;
-const WHY = { estimate: 'start or end at an estimated date', marked: 'you chose to leave out', paused: 'overlap a pause', gap: 'may contain a missed period' };
+const WHY = { estimate: 'start or end on a date you estimated', marked: 'you chose to leave out', paused: 'overlap a pause', gap: 'may contain a missed period' };
 
 /** Plain-language explanation, one sentence per item. fmt turns a date into readable text. */
 export function explain(fc, fmt) {
@@ -155,7 +160,7 @@ export function explain(fc, fmt) {
     out.push('The app does not assume a 28-day cycle, so it shows no forecast until it has your own data.');
   } else {
     out.push(`Counting from ${fmt(fc.anchor)}, the ${fc.anchorKind === 'estimate' ? 'start you estimated' : 'last period start you logged'}.`);
-    out.push(fc.n === 1 ? `It uses 1 completed cycle of ${days(fc.lens[0])}.` : `It uses your ${fc.n} most recent usable cycles: ${fc.lens.join(', ')} days. The middle value is ${days(fc.median)}.`);
+    out.push(fc.n === 1 ? `It uses 1 completed cycle of ${days(fc.lens[0])}.` : `It uses your last ${fc.n} cycles: ${fc.lens.join(', ')} days. The middle value is ${days(fc.median)}.`);
     if (fc.n < RULES.minCycles) out.push(`Still learning. With fewer than ${RULES.minCycles} completed cycles the range is kept very broad on purpose.`);
     else out.push(fc.wide ? 'Those lengths vary a lot, so the range is wide. A narrower one would be misleading.' : 'The range gets wider when your cycle lengths vary more, or when there are fewer of them.');
     if (fc.anchorKind === 'estimate') out.push(`Because the start is an estimate, ${days(fc.margin)} were added on each side.`);
